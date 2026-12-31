@@ -40,4 +40,15 @@ if [ -z "${SUBS_KEY:-}" ]; then
   export SUBS_KEY
 fi
 
-exec subs-server
+# --- run both processes; container exits if either dies ---
+GGUF=$(ls "$ROOT"/models/*Q4_K_M*.gguf | head -1)
+LD_LIBRARY_PATH=/app /app/llama-server -m "$GGUF" --host 127.0.0.1 --port 8082 \
+  -c 2048 -t "${HYMT_THREADS:-3}" -np 1 --jinja &
+LLAMA_PID=$!
+subs-server &
+SUBS_PID=$!
+trap 'kill $LLAMA_PID $SUBS_PID 2>/dev/null || true' TERM INT
+wait -n $LLAMA_PID $SUBS_PID
+echo "a process exited, shutting down container" >&2
+kill $LLAMA_PID $SUBS_PID 2>/dev/null || true
+exit 1

@@ -63,14 +63,14 @@ dominated by network round-trip + slice interval.
 git clone https://github.com/CaptBot/realtime-bilingual-subs
 cd realtime-bilingual-subs
 docker compose up -d --build
-docker compose logs -f subs
+docker compose logs -f
 ```
 
-Two containers: `subs` (this project) and `hymt` (official llama.cpp
-server image serving Hy-MT3-1.8B). First start downloads ~1.5 GB of
-models into the `subs-data` volume and prints a generated access key in
-the `subs` logs (or pin your own with `SUBS_KEY` in
-`docker-compose.yml`). Then open `http://<host>:8090/#key=<key>` once.
+One container runs everything: subs-server plus llama-server
+(Hy-MT3-1.8B refinement), built on the official llama.cpp server
+image. First start downloads ~1.5 GB of models into the `subs-data`
+volume and prints a generated access key in the logs (or pin your own
+with `SUBS_KEY` in `docker-compose.yml`). Then open `http://<host>:8090/#key=<key>` once.
 Microphone / tab-audio capture needs HTTPS or localhost — put it behind
 a TLS reverse proxy for remote use.
 

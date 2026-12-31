@@ -1,6 +1,7 @@
 # syntax=docker/dockerfile:1
-# Realtime bilingual subtitles — subs-server image.
-# Hy-MT runs in a companion llama.cpp container (see docker-compose.yml).
+# Realtime bilingual subtitles — single-container image.
+# subs-server + llama-server (Hy-MT refinement) run in one container,
+# supervised by docker-entrypoint.sh.
 
 FROM rust:1-bookworm AS build
 WORKDIR /build
@@ -9,7 +10,9 @@ COPY server/src ./src
 COPY server/static ./static
 RUN cargo build --release && cp target/release/subs-server /subs-server
 
-FROM debian:bookworm-slim
+# Runtime base is the official llama.cpp server image itself, so
+# llama-server and its shared libs always match the system libraries.
+FROM ghcr.io/ggml-org/llama.cpp:server
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl openssl \
  && rm -rf /var/lib/apt/lists/*
@@ -22,9 +25,10 @@ ENV SUBS_ROOT=/data \
     SUBS_MODELS=/data/models \
     XDG_CACHE_HOME=/data/cache \
     SUBS_PORT=8090 \
-    HYMT_URL=http://hymt:8082
+    HYMT_URL=http://127.0.0.1:8082
 VOLUME ["/data"]
 EXPOSE 8090
-HEALTHCHECK --interval=30s --timeout=5s --start-period=120s \
+HEALTHCHECK --interval=30s --timeout=5s --start-period=180s \
   CMD curl -sf http://127.0.0.1:${SUBS_PORT}/health || exit 1
 ENTRYPOINT ["docker-entrypoint.sh"]
+CMD []
