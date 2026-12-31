@@ -1,0 +1,37 @@
+# Realtime bilingual subtitles — Docker deployment.
+#
+#   docker compose up -d --build
+#   docker compose logs -f subs   # first start downloads ~1.5 GB of models
+#
+# Then open http://<host>:8090/#key=<key> once (the generated key is
+# printed in the subs logs on first start, or pin your own via SUBS_KEY).
+# Note: microphone / tab-audio capture requires HTTPS or localhost.
+
+services:
+  subs:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "8090:8090"
+    environment:
+      # SUBS_KEY: "change-me"   # optional: pin the access key
+      HYMT_URL: http://hymt:8082
+    volumes:
+      - subs-data:/data
+    depends_on:
+      - hymt
+
+  # Hy-MT3-1.8B sentence refinement via llama.cpp.
+  # On first start it crash-loops until subs has downloaded the GGUF
+  # into the shared volume, then stays up.
+  hymt:
+    image: ghcr.io/ggml-org/llama.cpp:server
+    restart: unless-stopped
+    command: >
+      -m /data/models/Hy-MT3-1.8B-Q4_K_M.gguf
+      --host 0.0.0.0 --port 8082 -c 2048 -t 3 -np 1 --jinja
+    volumes:
+      - subs-data:/data:ro
+
+volumes:
+  subs-data:

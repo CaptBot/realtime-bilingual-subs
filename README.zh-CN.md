@@ -51,7 +51,23 @@ subs-server（单个 Rust 二进制）
 服务器端单片处理 20–97 ms；实时行端到端滞后主要由网络往返和
 切片间隔决定。
 
-## 部署
+## Docker 部署（推荐）
+
+```bash
+git clone https://github.com/CaptBot/realtime-bilingual-subs
+cd realtime-bilingual-subs
+docker compose up -d --build
+docker compose logs -f subs
+```
+
+两个容器：`subs`（本项目）和 `hymt`（官方 llama.cpp server 镜像，
+服务 Hy-MT3-1.8B）。首次启动会下载约 1.5 GB 模型到 `subs-data`
+数据卷，并在 `subs` 日志里打印自动生成的访问 key（也可在
+`docker-compose.yml` 里用 `SUBS_KEY` 固定自己的 key）。然后浏览器
+打开一次 `http://<host>:8090/#key=<key>`。麦克风/标签页音频采集
+需要 HTTPS 或 localhost，远程使用请套一层 TLS 反向代理。
+
+## 非 Docker 部署
 
 要求：带 systemd 用户会话的 Linux、Rust 工具链、`curl`、`openssl`，
 以及 llama.cpp 的 `llama-server` 二进制。

@@ -57,7 +57,24 @@ endpoint (includes proxy round-trips):
 Server-side chunk processing is 20–97 ms; end-to-end live-line lag is
 dominated by network round-trip + slice interval.
 
-## Deploy
+## Deploy with Docker (recommended)
+
+```bash
+git clone https://github.com/CaptBot/realtime-bilingual-subs
+cd realtime-bilingual-subs
+docker compose up -d --build
+docker compose logs -f subs
+```
+
+Two containers: `subs` (this project) and `hymt` (official llama.cpp
+server image serving Hy-MT3-1.8B). First start downloads ~1.5 GB of
+models into the `subs-data` volume and prints a generated access key in
+the `subs` logs (or pin your own with `SUBS_KEY` in
+`docker-compose.yml`). Then open `http://<host>:8090/#key=<key>` once.
+Microphone / tab-audio capture needs HTTPS or localhost — put it behind
+a TLS reverse proxy for remote use.
+
+## Deploy without Docker
 
 Requirements: Linux with systemd user session, Rust toolchain, `curl`,
 `openssl`, and llama.cpp's `llama-server` binary.
