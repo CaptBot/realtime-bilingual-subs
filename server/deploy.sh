@@ -12,7 +12,7 @@ echo "=== deploy $(date -Is) ==="
 
 # --- TinyASR models ---
 cd "$ROOT/models"
-for f in en-ru-uk.tzf zh.tzf ja.tzf silero_vad.onnx; do
+for f in en-ru-uk.tzf zh.tzf ja.tzf silero_vad.onnx tinylid.bin; do
   if [ ! -s "$f" ]; then
     echo "downloading $f"
     curl -fL --retry 3 -o "$f.gz" \

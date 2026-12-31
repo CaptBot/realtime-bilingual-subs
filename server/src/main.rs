@@ -50,6 +50,28 @@ fn asr_spec(src: &str) -> Option<(&'static str, &'static str)> {
     }
 }
 
+/// TinyLID spoken-language identification (Whisper-tiny encoder, 4.4 MB).
+/// Used when the client asks for src="auto": buffer the first seconds of
+/// audio, detect among en/zh/ja, then start the matching ASR session and
+/// replay the buffer so no words are lost.
+fn load_lid() -> Result<&'static tinyasr::lid::Model, String> {
+    static LID: OnceLock<Result<&'static tinyasr::lid::Model, String>> = OnceLock::new();
+    LID.get_or_init(|| {
+        let dir = models_dir();
+        let bytes = std::fs::read(format!("{dir}/tinylid.bin"))
+            .map_err(|e| format!("tinylid.bin: {e}"))?;
+        let mut model = tinyasr::lid::Model::from_bytes(&bytes)
+            .map_err(|e| format!("tinylid load: {e}"))?;
+        if let Ok(vad) = std::fs::read(format!("{dir}/silero_vad.onnx")) {
+            let _ = model.set_vad(&vad);
+        }
+        model.set_threads(2);
+        eprintln!("[subs] tinylid loaded ({} languages)", model.languages().len());
+        Ok(Box::leak(Box::new(model)) as &'static tinyasr::lid::Model)
+    })
+    .clone()
+}
+
 fn load_asr(src: &str) -> Result<&'static Models, String> {
     if let Some(m) = asr_models().lock().unwrap().get(src) {
         return Ok(m);
@@ -110,8 +132,8 @@ fn load_fx(src: &str, tgt: &str) -> Result<Arc<Mutex<SendEngine>>, String> {
 /// Instant translation. ja->zh pivots through English (Bergamot has no
 /// direct ja-zh model); everything else is a direct model.
 fn bergamot(src: &str, tgt: &str, text: &str) -> Result<String, String> {
-    if text.trim().is_empty() {
-        return Ok(String::new());
+    if text.trim().is_empty() || src == tgt {
+        return Ok(text.trim().to_string());
     }
     if src == "ja" && tgt == "zh" {
         let en = bergamot("ja", "en", text)?;
@@ -243,9 +265,12 @@ fn hymt_healthy() -> bool {
 // ---------- sessions ----------
 
 struct SessionState {
-    sess: Session<'static>,
+    /// None while src="auto" is still detecting the input language.
+    sess: Option<Session<'static>>,
     src: String,
     tgt: String,
+    detect_buf: Vec<f32>,
+    detected: Option<(String, f32)>,
     next_id: u64,
     last_partial_src: String,
     last_partial_mt: String,
@@ -339,7 +364,9 @@ fn process_events(state: &mut SessionState, events: Vec<Event>) -> Value {
                     .lock()
                     .unwrap()
                     .push((id, src_text.clone(), mt_text));
-                spawn_refine(state, id, src_text);
+                if state.src != state.tgt {
+                    spawn_refine(state, id, src_text);
+                }
                 state.last_partial_src.clear();
                 state.last_partial_mt.clear();
             }
@@ -379,7 +406,11 @@ fn process_events(state: &mut SessionState, events: Vec<Event>) -> Value {
         }
     }
     let refined: Vec<Value> = state.refined.lock().unwrap().drain(..).collect();
-    json!({"commits": commits, "partial": partial, "refined": refined})
+    let detected = state
+        .detected
+        .as_ref()
+        .map(|(lang, p)| json!({"lang": lang, "p": p}));
+    json!({"commits": commits, "partial": partial, "refined": refined, "detected": detected})
 }
 
 // ---------- HTTP ----------
@@ -452,38 +483,52 @@ fn handle(mut req: tiny_http::Request) {
     match (method.as_str(), path.as_str()) {
         ("POST", "/api/session") => {
             let v: Value = serde_json::from_slice(&body).unwrap_or(json!({}));
-            let src = v["src"].as_str().unwrap_or("en").to_string();
+            let src = v["src"].as_str().unwrap_or("auto").to_string();
             let tgt = v["tgt"].as_str().unwrap_or("zh").to_string();
-            let (_, code) = match asr_spec(&src) {
-                Some(s) => s,
-                None => {
-                    respond_json(req, 400, json!({"error": format!("unsupported source: {src}")}));
-                    return;
-                }
-            };
-            if !matches!(tgt.as_str(), "en" | "zh" | "ja") || src == tgt {
+            if !matches!(tgt.as_str(), "en" | "zh" | "ja")
+                || (src != "auto" && (asr_spec(&src).is_none() || src == tgt))
+            {
                 respond_json(req, 400, json!({"error": format!("unsupported pair: {src}->{tgt}")}));
                 return;
             }
-            let models = match load_asr(&src) {
-                Ok(m) => m,
-                Err(e) => {
-                    respond_json(req, 500, json!({"error": e}));
-                    return;
-                }
-            };
-            // Warm the Bergamot engine for this pair in the background.
+            // Warm models in the background. For auto, the ASR session is
+            // created after TinyLID picks the language from the first
+            // seconds of audio; preload all candidates so detection is
+            // the only wait.
             {
                 let (s, t) = (src.clone(), tgt.clone());
                 std::thread::spawn(move || {
-                    let _ = bergamot(&s, &t, "hello");
+                    if s == "auto" {
+                        let _ = load_lid();
+                        for cand in ["en", "zh", "ja"] {
+                            let _ = load_asr(cand);
+                            if cand != t {
+                                let _ = bergamot(cand, &t, "hello");
+                            }
+                        }
+                    } else {
+                        let _ = load_asr(&s);
+                        let _ = bergamot(&s, &t, "hello");
+                    }
                 });
             }
-            let sess = match Session::new(models, code, Options::default()) {
-                Ok(s) => s,
-                Err(e) => {
-                    respond_json(req, 500, json!({"error": e}));
-                    return;
+            let sess = if src == "auto" {
+                None
+            } else {
+                let models = match load_asr(&src) {
+                    Ok(m) => m,
+                    Err(e) => {
+                        respond_json(req, 500, json!({"error": e}));
+                        return;
+                    }
+                };
+                let (_, code) = asr_spec(&src).unwrap();
+                match Session::new(models, code, Options::default()) {
+                    Ok(s) => Some(s),
+                    Err(e) => {
+                        respond_json(req, 500, json!({"error": e}));
+                        return;
+                    }
                 }
             };
             // Expire idle/finished sessions, cap concurrency (each active
@@ -515,6 +560,8 @@ fn handle(mut req: tiny_http::Request) {
                 sess,
                 src,
                 tgt,
+                detect_buf: Vec::new(),
+                detected: None,
                 next_id: 1,
                 last_partial_src: String::new(),
                 last_partial_mt: String::new(),
@@ -542,15 +589,68 @@ fn handle(mut req: tiny_http::Request) {
             };
             let mut st = state.lock().unwrap();
             st.last_seen = Instant::now();
+            let samples: Vec<f32> = body
+                .chunks_exact(2)
+                .map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0)
+                .collect();
+            // Auto language detection: buffer audio until TinyLID is
+            // confident (or 6 s max), then start ASR and replay the buffer.
+            if st.sess.is_none() {
+                st.detect_buf.extend_from_slice(&samples);
+                let buf_sec = st.detect_buf.len() as f32 / 16000.0;
+                let finishing = path == "/api/finish";
+                if buf_sec < 3.0 && !finishing {
+                    respond_json(req, 200, json!({
+                        "commits": [], "refined": [], "detected": null,
+                        "partial": {"src": "（正在识别输入语言…）", "mt": ""}
+                    }));
+                    return;
+                }
+                let guess = load_lid()
+                    .ok()
+                    .and_then(|lid| lid.detect(&st.detect_buf, &["en", "zh", "ja"]));
+                let (lang, p) = guess.unwrap_or_else(|| ("en".to_string(), 0.0));
+                if p < 0.55 && buf_sec < 6.0 && !finishing {
+                    respond_json(req, 200, json!({
+                        "commits": [], "refined": [], "detected": null,
+                        "partial": {"src": "（正在识别输入语言…）", "mt": ""}
+                    }));
+                    return;
+                }
+                eprintln!("[subs] tinylid detected {lang} p={p:.3} after {buf_sec:.1}s");
+                st.src = lang.clone();
+                st.detected = Some((lang.clone(), p));
+                let models = match load_asr(&lang) {
+                    Ok(m) => m,
+                    Err(e) => {
+                        respond_json(req, 500, json!({"error": e}));
+                        return;
+                    }
+                };
+                let (_, code) = asr_spec(&lang).unwrap();
+                match Session::new(models, code, Options::default()) {
+                    Ok(s) => st.sess = Some(s),
+                    Err(e) => {
+                        respond_json(req, 500, json!({"error": e}));
+                        return;
+                    }
+                }
+                let buffered = std::mem::take(&mut st.detect_buf);
+                let mut events = st.sess.as_mut().unwrap().push(&buffered);
+                if finishing {
+                    st.finished = true;
+                    events.extend(st.sess.as_mut().unwrap().finish());
+                }
+                let out = process_events(&mut st, events);
+                drop(st);
+                respond_json(req, 200, out);
+                return;
+            }
             let events = if path == "/api/finish" {
                 st.finished = true;
-                st.sess.finish()
+                st.sess.as_mut().unwrap().finish()
             } else {
-                let samples: Vec<f32> = body
-                    .chunks_exact(2)
-                    .map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0)
-                    .collect();
-                st.sess.push(&samples)
+                st.sess.as_mut().unwrap().push(&samples)
             };
             let out = process_events(&mut st, events);
             drop(st);
@@ -607,9 +707,11 @@ fn main() {
     let port: u16 = env_or("SUBS_PORT", "8090").parse().unwrap_or(8090);
     // Preload the common ASR model + Bergamot pair so first use is fast.
     std::thread::spawn(|| {
+        let _ = load_lid();
         let _ = load_asr("en");
         let _ = bergamot("en", "zh", "hello");
         let _ = load_asr("zh");
+        let _ = load_asr("ja");
     });
     let server = tiny_http::Server::http(("0.0.0.0", port)).expect("bind");
     eprintln!("[subs] listening on 0.0.0.0:{port}");

@@ -30,7 +30,12 @@ subs-server (single Rust binary)
   previous sentence as context — colloquialisms like "Hell yeah" come out
   right instead of literally.
 - CJK punctuation is normalized to full-width (decimals/times preserved).
-- Language pairs: `en→zh`, `zh→en`, `ja→zh` (pivots via English), `en→ja`.
+- **Input language is auto-detected** (TinyLID, Whisper-tiny encoder):
+  pick only the output language (`zh` / `en` / `ja`). The first ~3 s of
+  audio are buffered, classified among English/Chinese/Japanese, then
+  replayed into the matching ASR model so no words are lost. Detection
+  locks for the session; restart to switch input language. If input and
+  output languages match, subtitles pass through untranslated.
 - Inputs: microphone, or tab/system audio via `getDisplayMedia`
   (share a video tab with audio to subtitle it live).
 - SRT export, per-sentence timestamps, live lag indicator in the status bar.
@@ -88,7 +93,7 @@ All `/api/*` endpoints require the `X-Key` header.
 
 | Endpoint | Description |
 |---|---|
-| `POST /api/session` | `{src, tgt}` → `{session}` |
+| `POST /api/session` | `{src: "auto", tgt}` → `{session}` (`src` may also pin `en`/`zh`/`ja`) |
 | `POST /api/chunk?session=…` | raw 16 kHz int16 PCM body → `{partial, commits, refined}` |
 | `GET /api/poll?session=…` | fetch pending refinements |
 | `POST /api/finish?session=…` | end session, flush final sentence |
@@ -97,7 +102,8 @@ All `/api/*` endpoints require the `X-Key` header.
 ## Limitations
 
 - One ASR language per session (TinyASR is single-language per model);
-  mixed-language speech needs a manual pair switch.
+  auto-detection locks after the first seconds, so mixed-language speech
+  needs a session restart to switch.
 - Proper nouns / product names may be misrecognized (no hotword list yet).
 - Transport is HTTP POST, not WebSocket; a proxy stall shows up as a
   temporary lag spike that then catches up automatically.
