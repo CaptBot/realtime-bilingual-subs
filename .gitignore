@@ -1,0 +1,21 @@
+# local research / experiments, not part of the project
+research/
+bergamot-test/
+NOTES.md
+
+# build artifacts
+target/
+server/target/
+
+# models & audio
+*.tzf
+*.onnx
+*.gguf
+*.pcm
+*.wav
+*.m4a
+
+# secrets / local config
+config/
+.env
+key

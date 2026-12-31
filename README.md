@@ -1,0 +1,111 @@
+# Realtime Bilingual Subtitles · 实时双语字幕
+
+Self-hosted real-time bilingual subtitles: streaming speech recognition +
+instant translation + LLM sentence refinement, all on one small CPU server
+(4 vCPU / 8 GiB is plenty). The browser only captures audio and renders
+subtitles — no model runs client-side.
+
+全服务器方案的实时双语字幕：流式语音识别 + 即时翻译 + 大模型整句精修，
+跑在一台 4 vCPU / 8 GiB 的小服务器上。浏览器只负责采集音频和显示字幕。
+
+## How it works
+
+```
+Browser (mic / tab audio)
+  │  240 ms slices of 16 kHz int16 PCM, HTTP POST
+  │  (adaptive batching: queued slices merge into the next POST,
+  │   so lag stays bounded even when round-trip > slice interval)
+  ▼
+subs-server (single Rust binary)
+  ├─ TinyASR (native)        streaming partial words → committed sentences
+  ├─ Bergamot / Firefox MT   instant translation of the live line (~10–20 ms)
+  └─ Hy-MT3-1.8B (llama.cpp) async whole-sentence refinement with
+                              previous-sentence context, replaces instant line
+```
+
+- **Live line**: partial transcript + instant Bergamot translation, updated
+  as words stream in.
+- **History**: each committed sentence first shows the Bergamot translation,
+  then is overwritten by the Hy-MT refinement (badged), which receives the
+  previous sentence as context — colloquialisms like "Hell yeah" come out
+  right instead of literally.
+- CJK punctuation is normalized to full-width (decimals/times preserved).
+- Language pairs: `en→zh`, `zh→en`, `ja→zh` (pivots via English), `en→ja`.
+- Inputs: microphone, or tab/system audio via `getDisplayMedia`
+  (share a video tab with audio to subtitle it live).
+- SRT export, per-sentence timestamps, live lag indicator in the status bar.
+- API guarded by an access key (`X-Key` header); max 2 concurrent sessions.
+
+## Measured latency
+
+Real-time-paced test, 75 s of English video audio through the public
+endpoint (includes proxy round-trips):
+
+| Metric | Value |
+|---|---|
+| Audio POST round-trip | median 229 ms, p90 331 ms |
+| Queue backlog (subtitle lag) | median 0.24 s, no growth over time |
+| Sentence commit delay | median 1.24 s after sentence end |
+| Bergamot instant translation | 9–21 ms |
+| Hy-MT refinement | mostly 400–900 ms (async, never blocks live line) |
+
+Server-side chunk processing is 20–97 ms; end-to-end live-line lag is
+dominated by network round-trip + slice interval.
+
+## Deploy
+
+Requirements: Linux with systemd user session, Rust toolchain, `curl`,
+`openssl`, and llama.cpp's `llama-server` binary.
+
+```bash
+# copy server/ to the target machine, e.g. /data/subs/src/server, then:
+bash server/deploy.sh
+```
+
+`deploy.sh` is idempotent. It downloads the TinyASR models and the
+Hy-MT3-1.8B Q4_K_M GGUF, builds `subs-server`, generates an access key
+(`$SUBS_ROOT/config/key`, mode 600), and installs two systemd user units
+(`subs`, `subs-hymt`). Bergamot/Firefox models are fetched on first use
+by the [fxtranslate](https://github.com/XapaJIaMnu/fxtranslate) engine.
+
+Configuration (environment, written to `$SUBS_ROOT/config/env` by deploy):
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `SUBS_KEY` | generated | API access key |
+| `SUBS_PORT` | `8090` | HTTP port |
+| `SUBS_MODELS` | `$SUBS_ROOT/models` | TinyASR model directory |
+| `HYMT_URL` | `http://127.0.0.1:8082` | llama-server endpoint |
+| `SUBS_ROOT` | `/data/subs` | install root (deploy-time) |
+| `LLAMA_SERVER` | PATH lookup | llama-server binary (deploy-time) |
+
+Open `http://<host>:8090/#key=<your-key>` once; the key is stored in
+localStorage and stripped from the URL.
+
+## API
+
+All `/api/*` endpoints require the `X-Key` header.
+
+| Endpoint | Description |
+|---|---|
+| `POST /api/session` | `{src, tgt}` → `{session}` |
+| `POST /api/chunk?session=…` | raw 16 kHz int16 PCM body → `{partial, commits, refined}` |
+| `GET /api/poll?session=…` | fetch pending refinements |
+| `POST /api/finish?session=…` | end session, flush final sentence |
+| `GET /health` | loaded models + Hy-MT status (no key needed) |
+
+## Limitations
+
+- One ASR language per session (TinyASR is single-language per model);
+  mixed-language speech needs a manual pair switch.
+- Proper nouns / product names may be misrecognized (no hotword list yet).
+- Transport is HTTP POST, not WebSocket; a proxy stall shows up as a
+  temporary lag spike that then catches up automatically.
+
+## Credits
+
+- [TinyASR](https://github.com/dkaraush/tinyasr) — streaming ASR (Apache-2.0)
+- [Bergamot / Firefox Translations](https://github.com/mozilla/translations)
+  models via [fxtranslate](https://github.com/XapaJIaMnu/fxtranslate)
+- [Hy-MT3-1.8B](https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF) — Tencent
+  translation model, served by [llama.cpp](https://github.com/ggml-org/llama.cpp)

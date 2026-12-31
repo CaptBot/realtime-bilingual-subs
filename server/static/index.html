@@ -1,0 +1,290 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>实时双语字幕 · TinyASR + Bergamot / Hy-MT</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+         background: #0e1116; color: #e8ecf1; }
+  header { padding: 14px 18px; display: flex; flex-wrap: wrap; gap: 10px; align-items: center;
+           border-bottom: 1px solid #232a35; position: sticky; top: 0; background: #0e1116; z-index: 2; }
+  h1 { font-size: 17px; margin: 0 8px 0 0; font-weight: 650; }
+  select, button { font-size: 14px; padding: 8px 12px; border-radius: 8px; border: 1px solid #2c3542;
+                   background: #171d26; color: #e8ecf1; cursor: pointer; }
+  button.primary { background: #2563eb; border-color: #2563eb; color: #fff; }
+  button:disabled { opacity: .45; cursor: default; }
+  #status { font-size: 13px; color: #93a1b3; margin-left: auto; }
+  main { max-width: 880px; margin: 0 auto; padding: 18px; }
+  #live { min-height: 118px; border: 1px solid #232a35; border-radius: 14px; padding: 16px 18px;
+          background: #12171f; margin-bottom: 16px; }
+  #live .src { font-size: 22px; line-height: 1.45; color: #c9d4e3; min-height: 32px; }
+  #live .mt  { font-size: 26px; line-height: 1.45; font-weight: 650; margin-top: 6px; min-height: 38px; }
+  #live .hint { color: #5f6d80; font-size: 15px; }
+  .item { border-bottom: 1px solid #1c232e; padding: 10px 2px; }
+  .item .src { color: #aebacd; font-size: 16px; line-height: 1.5; }
+  .item .mt  { font-size: 19px; line-height: 1.5; margin-top: 2px; }
+  .badge { font-size: 11px; padding: 1px 6px; border-radius: 6px; margin-left: 8px; vertical-align: 2px;
+           background: #1d2735; color: #8fb3e8; }
+  .badge.hymt { background: #14301f; color: #7fd79a; }
+  .time { color: #5f6d80; font-size: 12px; margin-right: 8px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>实时双语字幕</h1>
+  <select id="pair">
+    <option value="en-zh">English → 中文</option>
+    <option value="zh-en">中文 → English</option>
+    <option value="ja-zh">日本語 → 中文</option>
+    <option value="en-ja">English → 日本語</option>
+  </select>
+  <button id="mic" class="primary">🎙 麦克风开始</button>
+  <button id="tab">🖥 标签页音频</button>
+  <button id="stop" disabled>停止</button>
+  <button id="clear">清空</button>
+  <button id="export">导出 SRT</button>
+  <span id="status">就绪</span>
+</header>
+<main>
+  <div id="live">
+    <div class="src" id="liveSrc"><span class="hint">点「麦克风开始」说话，或用「标签页音频」共享正在播放视频的标签页（记得勾选共享音频）。</span></div>
+    <div class="mt" id="liveMt"></div>
+  </div>
+  <div id="history"></div>
+</main>
+<script>
+"use strict";
+// Access key: taken from #key=... once, then kept in localStorage.
+if (location.hash.startsWith("#key=")) {
+  localStorage.setItem("subs.key", decodeURIComponent(location.hash.slice(5)));
+  history.replaceState(null, "", location.pathname);
+}
+const KEY = localStorage.getItem("subs.key") || "";
+const $ = id => document.getElementById(id);
+const status = t => $("status").textContent = t;
+
+let session = null, stream = null, ctx = null, recording = false;
+let pollTimer = null;
+// Adaptive batching sender: chunks queue up while a POST is in flight and
+// get merged into the next POST. Without this, if one round trip takes
+// longer than the chunk interval, the queue (and subtitle lag) grows
+// forever. With it, lag stays bounded at roughly one round trip.
+let pending = [], sending = false, drainWaiters = [];
+let capturedSec = 0, ackedSec = 0, startLabel = "";
+const items = new Map(); // id -> {src, mt, engine, start, end, el}
+
+async function api(path, opts = {}) {
+  const r = await fetch(path, { ...opts, headers: { "X-Key": KEY, ...(opts.headers || {}) } });
+  if (!r.ok) {
+    let msg = (await r.text()).slice(0, 200);
+    try { msg = JSON.parse(msg).error || msg; } catch {}
+    throw new Error(r.status === 429 ? "已有 2 个会话在运行，先停掉另一个" : path + " " + r.status + " " + msg);
+  }
+  return r.json();
+}
+
+function fmtTime(s) {
+  if (s == null) return "";
+  const m = Math.floor(s / 60), sec = Math.floor(s % 60);
+  return String(m).padStart(2, "0") + ":" + String(sec).padStart(2, "0");
+}
+
+function renderCommit(c) {
+  if (c.engine === "replace") return;
+  let it = items.get(c.id);
+  if (!it) {
+    const el = document.createElement("div");
+    el.className = "item";
+    el.innerHTML = `<div class="src"></div><div class="mt"></div>`;
+    $("history").appendChild(el);
+    it = { el };
+    items.set(c.id, it);
+    window.scrollTo(0, document.body.scrollHeight);
+  }
+  Object.assign(it, c);
+  it.el.querySelector(".src").innerHTML =
+    `<span class="time">${fmtTime(c.start)}</span>` + escapeHtml(c.src);
+  it.el.querySelector(".mt").innerHTML =
+    escapeHtml(c.mt) + `<span class="badge ${c.engine}">${c.engine === "hymt" ? "Hy-MT 精修" : "Bergamot"}</span>`;
+}
+function escapeHtml(s) {
+  return s.replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
+}
+
+function handleEvents(out) {
+  for (const c of out.commits || []) renderCommit(c);
+  for (const r of out.refined || []) {
+    const it = items.get(r.id);
+    if (it) renderCommit({ ...it, ...r });
+  }
+  if (out.partial && out.partial.src) {
+    $("liveSrc").textContent = out.partial.src;
+    $("liveMt").textContent = out.partial.mt || "";
+  } else if ((out.commits || []).length) {
+    $("liveSrc").textContent = "";
+    $("liveMt").textContent = "";
+  }
+}
+
+function onChunk(buf) {
+  capturedSec += buf.byteLength / 32000; // 16 kHz int16
+  pending.push(new Uint8Array(buf));
+  if (!sending) sendLoop();
+}
+
+async function sendLoop() {
+  sending = true;
+  while (pending.length && session) {
+    // Merge everything queued so far (cap ~3 s per POST).
+    const parts = [];
+    let total = 0;
+    while (pending.length && total < 96000) {
+      const p = pending.shift();
+      parts.push(p);
+      total += p.byteLength;
+    }
+    const body = new Uint8Array(total);
+    let off = 0;
+    for (const p of parts) { body.set(p, off); off += p.byteLength; }
+    try {
+      const out = await api(`/api/chunk?session=${session}`, {
+        method: "POST", body,
+        headers: { "Content-Type": "application/octet-stream" }
+      });
+      ackedSec += total / 32000;
+      handleEvents(out);
+      if (recording) {
+        const lag = Math.max(0, capturedSec - ackedSec);
+        status(`● 正在听（${startLabel}）· 延迟约 ${lag.toFixed(1)}s`);
+      }
+    } catch (e) {
+      status("发送失败: " + e.message);
+      await new Promise(r => setTimeout(r, 500));
+    }
+  }
+  sending = false;
+  drainWaiters.splice(0).forEach(r => r());
+}
+
+function drain() {
+  if (!sending && !pending.length) return Promise.resolve();
+  return new Promise(r => drainWaiters.push(r));
+}
+
+const WORKLET = `
+class P extends AudioWorkletProcessor {
+  constructor() { super(); this.r = sampleRate / 16000; this.acc = []; this.pos = 0; }
+  process(inputs) {
+    const ch = inputs[0] && inputs[0][0];
+    if (!ch) return true;
+    // linear resample to 16 kHz, accumulate 240 ms (3840 samples)
+    for (let i = 0; i < ch.length; i++) {
+      this.pos += 1;
+      if (this.pos >= this.r) { this.pos -= this.r; this.acc.push(ch[i]); }
+    }
+    while (this.acc.length >= 3840) {
+      const chunk = this.acc.splice(0, 3840);
+      const out = new Int16Array(3840);
+      for (let i = 0; i < 3840; i++) {
+        const v = Math.max(-1, Math.min(1, chunk[i]));
+        out[i] = v * 32767;
+      }
+      this.port.postMessage(out.buffer, [out.buffer]);
+    }
+    return true;
+  }
+}
+registerProcessor("p", P);`;
+
+async function start(getStream, label) {
+  if (recording) return;
+  const [src, tgt] = $("pair").value.split("-");
+  status("连接服务器…");
+  try {
+    const s = await api("/api/session", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ src, tgt })
+    });
+    session = s.session;
+    pending = []; capturedSec = 0; ackedSec = 0; startLabel = label;
+    stream = await getStream();
+    ctx = new AudioContext();
+    await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([WORKLET], { type: "text/javascript" })));
+    const node = new AudioWorkletNode(ctx, "p");
+    node.port.onmessage = ev => onChunk(ev.data);
+    ctx.createMediaStreamSource(stream).connect(node);
+    recording = true;
+    $("mic").disabled = $("tab").disabled = $("pair").disabled = true;
+    $("stop").disabled = false;
+    status("● 正在听（" + label + "）");
+    pollTimer = setInterval(async () => {
+      if (!session) return;
+      try { handleEvents(await api(`/api/poll?session=${session}`)); } catch {}
+    }, 900);
+  } catch (e) {
+    status("启动失败: " + e.message);
+    await stopAll(false);
+  }
+}
+
+async function stopAll(finish = true) {
+  recording = false;
+  if (pollTimer) clearInterval(pollTimer);
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  if (ctx) await ctx.close().catch(() => {});
+  stream = ctx = null;
+  if (session && finish) {
+    try {
+      await drain();
+      handleEvents(await api(`/api/finish?session=${session}`, { method: "POST" }));
+      // refined lines may still arrive for a few seconds
+      const sid = session;
+      let n = 0;
+      const t = setInterval(async () => {
+        try { handleEvents(await api(`/api/poll?session=${sid}`)); } catch {}
+        if (++n >= 12) clearInterval(t);
+      }, 900);
+    } catch (e) { status("结束失败: " + e.message); }
+  }
+  session = null;
+  $("mic").disabled = $("tab").disabled = $("pair").disabled = false;
+  $("stop").disabled = true;
+  $("liveSrc").innerHTML = '<span class="hint">已停止。</span>';
+  $("liveMt").textContent = "";
+  status("就绪");
+}
+
+$("mic").onclick = () => start(
+  () => navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } }),
+  "麦克风");
+$("tab").onclick = () => start(
+  () => navigator.mediaDevices.getDisplayMedia({ video: true, audio: true }),
+  "标签页音频");
+$("stop").onclick = () => stopAll(true);
+$("clear").onclick = () => { items.clear(); $("history").innerHTML = ""; };
+$("export").onclick = () => {
+  const lines = [...items.values()].filter(i => i.src).sort((a, b) => a.id - b.id);
+  const ts = s => {
+    s = s || 0;
+    const h = String(Math.floor(s / 3600)).padStart(2, "0"),
+          m = String(Math.floor(s % 3600 / 60)).padStart(2, "0"),
+          sec = (s % 60).toFixed(3).padStart(6, "0").replace(".", ",");
+    return `${h}:${m}:${sec}`;
+  };
+  const srt = lines.map((it, i) =>
+    `${i + 1}\n${ts(it.start)} --> ${ts(it.end || (it.start || 0) + 3)}\n${it.src}\n${it.mt}\n`).join("\n");
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([srt], { type: "text/plain" }));
+  a.download = "subtitles.srt";
+  a.click();
+};
+fetch("/health").then(r => r.json()).then(h => {
+  status(h.hymt ? "就绪（Hy-MT 在线）" : "就绪（Hy-MT 未就绪，只有 Bergamot）");
+}).catch(() => status("服务器未响应"));
+</script>
+</body>
+</html>
