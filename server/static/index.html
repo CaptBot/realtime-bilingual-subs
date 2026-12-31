@@ -30,6 +30,20 @@
            background: #1d2735; color: #8fb3e8; }
   .badge.hymt { background: #14301f; color: #7fd79a; }
   .time { color: #5f6d80; font-size: 12px; margin-right: 8px; }
+  details#api { margin-top: 28px; border: 1px solid #232a35; border-radius: 14px;
+                background: #12171f; padding: 14px 18px; }
+  details#api summary { cursor: pointer; font-weight: 650; font-size: 15px; }
+  details#api h3 { font-size: 14px; margin: 18px 0 6px; color: #c9d4e3; }
+  details#api p, details#api li { font-size: 13.5px; line-height: 1.65; color: #aebacd; }
+  details#api code { background: #1d2735; padding: 1px 5px; border-radius: 5px;
+                     font-size: 12.5px; color: #d7e3f4; word-break: break-all; }
+  details#api pre { background: #0b0e13; border: 1px solid #1c232e; border-radius: 10px;
+                    padding: 12px 14px; overflow-x: auto; font-size: 12.5px; line-height: 1.6;
+                    color: #d7e3f4; }
+  details#api table { border-collapse: collapse; font-size: 13px; margin: 6px 0; }
+  details#api td, details#api th { border: 1px solid #232a35; padding: 6px 10px;
+                                   text-align: left; color: #aebacd; }
+  details#api th { color: #c9d4e3; background: #171d26; }
 </style>
 </head>
 <body>
@@ -55,6 +69,85 @@
     <div class="mt" id="liveMt"></div>
   </div>
   <div id="history"></div>
+
+  <details id="api">
+    <summary>API 接口协议与调用示例</summary>
+
+    <h3>基本信息</h3>
+    <p>接口地址（Base URL）：<code class="basefill"></code><br>
+    鉴权：除 <code>/health</code> 外，所有 <code>/api/*</code> 请求必须带请求头
+    <code>X-Key: <span class="keyfill"></span></code>，key 错误返回 <code>401</code>。<br>
+    协议：普通 HTTP 请求/响应（无 WebSocket）。音频切片逐个 POST，字幕事件在响应里返回。
+    最多 2 个并发会话，超出返回 <code>429</code>。</p>
+
+    <h3>端点一览</h3>
+    <table>
+      <tr><th>端点</th><th>说明</th></tr>
+      <tr><td><code>POST /api/session</code></td><td>建会话。body <code>{"src":"auto","tgt":"zh"}</code>，返回 <code>{"session":"..."}</code>。src 可填 auto（自动识别英/中/日）或写死 en/zh/ja；tgt 为输出语言 en/zh/ja</td></tr>
+      <tr><td><code>POST /api/chunk?session=&lt;id&gt;</code></td><td>喂音频。body 为原始 PCM：16 kHz、单声道、int16 小端。建议每 240 ms 一片；网络慢时可把积压的多片合并成一个请求。返回字幕事件（见下）</td></tr>
+      <tr><td><code>GET /api/poll?session=&lt;id&gt;</code></td><td>取已完成的 Hy-MT 精修结果 <code>{"refined":[...]}</code></td></tr>
+      <tr><td><code>POST /api/finish?session=&lt;id&gt;</code></td><td>结束会话，冲出最后一句。精修结果在之后约 20 秒内仍可 poll</td></tr>
+      <tr><td><code>POST /api/translate</code></td><td>纯文本翻译。body <code>{"src":"en","tgt":"zh","text":"..."}</code>，同时返回 Bergamot 快译与 Hy-MT 精修及各自耗时</td></tr>
+      <tr><td><code>GET /health</code></td><td>健康检查（免 key）：已加载模型与 Hy-MT 状态</td></tr>
+    </table>
+
+    <h3>chunk 响应格式</h3>
+    <pre>{
+  "detected": {"lang": "en", "p": 0.91},   // 自动识别结果，识别前为 null
+  "partial":  {"src": "Hell yeah, you haven't", "mt": "太对了，你还没"},
+  "commits":  [{"id": 1, "src": "Hell yeah, you haven't seen that before, right?",
+                "mt": "地狱，是啊，你以前没见过，对吧？",
+                "engine": "bergamot", "ms": 13, "start": 22.6, "end": 25.1}],
+  "refined":  [{"id": 1, "src": "...", "mt": "太对了，你以前没见过那个吧？",
+                "engine": "hymt", "ms": 482}]
+}</pre>
+    <p><code>partial</code> 是实时行（逐词更新）；<code>commits</code> 是整句定稿（先给 Bergamot 即时译文）；
+    <code>refined</code> 是 Hy-MT 精修版，按相同 <code>id</code> 覆盖 commits 的译文，异步到达。
+    start/end 为音频内秒数。输入输出同语言时译文直通原文。</p>
+
+    <h3>调用示例：文本翻译（curl）</h3>
+    <pre>curl -X POST <span class="basefill"></span>/api/translate \
+  -H "X-Key: <span class="keyfill"></span>" \
+  -H "Content-Type: application/json" \
+  -d '{"src":"en","tgt":"zh","text":"Hell yeah, lets go check it out."}'</pre>
+
+    <h3>调用示例：实时字幕（Python）</h3>
+    <pre>import json, urllib.request
+
+BASE = "<span class="basefill"></span>"
+KEY = "<span class="keyfill"></span>"
+
+def post(path, body, ctype="application/octet-stream"):
+    req = urllib.request.Request(BASE + path, data=body, method="POST",
+        headers={"Content-Type": ctype, "X-Key": KEY})
+    return json.load(urllib.request.urlopen(req, timeout=30))
+
+# 1) 建会话：输入自动识别，输出中文
+sid = post("/api/session", json.dumps({"src": "auto", "tgt": "zh"}).encode(),
+           "application/json")["session"]
+
+# 2) 循环喂 240ms 音频切片（16kHz int16 PCM，7680 字节/片）
+pcm = open("audio.pcm", "rb").read()
+for i in range(0, len(pcm), 7680):
+    out = post(f"/api/chunk?session={sid}", pcm[i:i+7680])
+    if out.get("partial"):
+        print("实时:", out["partial"]["src"], "->", out["partial"]["mt"])
+    for c in out["commits"]:
+        print("定稿:", c["src"], "->", c["mt"])
+    for r in out["refined"]:
+        print("精修:", r["mt"])
+
+# 3) 结束
+post(f"/api/finish?session={sid}", b"")</pre>
+
+    <h3>注意事项</h3>
+    <ul>
+      <li>自动识别在前约 3 秒音频后锁定语言（置信度不足最多等 6 秒），会话内不再切换；换语言请新建会话。识别期间 partial 显示「正在识别输入语言…」，缓冲音频会回放，不丢词。</li>
+      <li>客户端应串行发送 chunk；若单次往返超过切片间隔，把积压切片合并成一个大请求，避免延迟无限增长。</li>
+      <li>精修异步完成（约 0.4–0.9 秒），通过后续 chunk 响应或 /api/poll 获取。</li>
+      <li>会话空闲 180 秒自动过期。</li>
+    </ul>
+  </details>
 </main>
 <script>
 "use strict";
@@ -65,6 +158,9 @@ if (location.hash.startsWith("#key=")) {
 }
 const KEY = localStorage.getItem("subs.key") || "";
 const $ = id => document.getElementById(id);
+// Fill the API docs with this deployment's base URL and the stored key.
+document.querySelectorAll(".basefill").forEach(el => el.textContent = location.origin);
+document.querySelectorAll(".keyfill").forEach(el => el.textContent = KEY || "<YOUR_KEY>");
 const status = t => $("status").textContent = t;
 
 let session = null, stream = null, ctx = null, recording = false;
