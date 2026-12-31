@@ -53,19 +53,63 @@ subs-server（单个 Rust 二进制）
 
 ## Docker 部署（推荐）
 
+一个容器跑全部：subs-server + llama-server（Hy-MT3-1.8B 精修），
+基于官方 llama.cpp server 镜像构建。模型**不在**镜像和仓库里——
+先把模型包下载到你的机器上解压，compose 会把该目录映射进容器。
+
+**第 1 步 — 克隆仓库，下载模型**
+
+模型包：[realtime-bilingual-subs-models.tar.gz（Google Drive）](https://drive.google.com/file/d/1IQheotKleA-eB82d3TkosYPupt_qKktT/view?usp=drivesdk)
+（SHA-256：`9776170d75733c826a57d2a9f3aef0cbb9cec25e5f1f01a8ff4fb6c950c66052`）
+
 ```bash
 git clone https://github.com/CaptBot/realtime-bilingual-subs
 cd realtime-bilingual-subs
-docker compose up -d --build
-docker compose logs -f
+
+# 下载模型包（也可以用上面的 Drive 链接在浏览器里下）
+curl -L -o realtime-bilingual-subs-models.tar.gz \
+  "https://drive.usercontent.google.com/download?id=1IQheotKleA-eB82d3TkosYPupt_qKktT&export=download&confirm=t"
+
+# 解压到项目目录 -> 生成 ./subs-data/models/
+tar xzf realtime-bilingual-subs-models.tar.gz
+ls subs-data/models/
+# en-ru-uk.tzf  zh.tzf  ja.tzf  silero_vad.onnx  tinylid.bin  Hy-MT3-1.8B-Q4_K_M.gguf
 ```
 
-一个容器跑全部：subs-server + llama-server（Hy-MT3-1.8B 精修），
-基于官方 llama.cpp server 镜像构建。首次启动会下载约 1.5 GB 模型
-到 `subs-data` 数据卷，并在日志里打印自动生成的访问 key（也可在
-`docker-compose.yml` 里用 `SUBS_KEY` 固定自己的 key）。然后浏览器
-打开一次 `http://<host>:8090/#key=<key>`。麦克风/标签页音频采集
-需要 HTTPS 或 localhost，远程使用请套一层 TLS 反向代理。
+**第 2 步 — 启动容器**
+
+`docker-compose.yml` 把你机器上的 `./subs-data` 映射到单容器内部的
+`/data`（模型、Bergamot 缓存、访问 key 都在里面，重建容器不丢失）：
+
+```bash
+docker compose up -d --build
+docker compose logs -f        # 看到 "listening on 0.0.0.0:8090" 即启动完成
+curl http://localhost:8090/health
+```
+
+**第 3 步 — 打开界面：URL 和 key**
+
+- URL（本机）：`http://localhost:8090/`
+  局域网其他设备：`http://<机器IP>:8090/`
+  （麦克风/标签页音频采集需要 HTTPS 或 localhost，远程使用请在前面
+  套一层 TLS 反向代理。）
+- Key：如果你在 `docker-compose.yml` 里设了 `SUBS_KEY`，key 就是它；
+  没设则首次启动自动生成，这样查：
+
+  ```bash
+  cat subs-data/config/key        # 宿主机上，docker-compose.yml 同目录
+  docker compose logs | grep "Generated access key"   # 或从日志里看
+  ```
+
+- 第一次访问把 key 拼在 URL 后面打开一次，页面会存入 localStorage
+  并从地址栏抹掉：
+
+  ```
+  http://localhost:8090/#key=<把key粘在这里>
+  ```
+
+  之后该浏览器直接打开 `http://localhost:8090/` 即可。
+  API 调用用同一把 key，放在 `X-Key` 请求头。
 
 ## 非 Docker 部署
 

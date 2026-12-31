@@ -19,3 +19,5 @@ server/target/
 config/
 .env
 key
+dist/
+subs-data/

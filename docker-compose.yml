@@ -1,10 +1,12 @@
 # Realtime bilingual subtitles — single-container Docker deployment.
 #
-#   docker compose up -d --build
-#   docker compose logs -f   # first start downloads ~1.5 GB of models
-#
-# Then open http://<host>:8090/#key=<key> once (the generated key is
-# printed in the logs on first start, or pin your own via SUBS_KEY).
+# 1. Download the model pack (link in README) and extract it here,
+#    so ./subs-data/models/ contains the model files.
+# 2. docker compose up -d --build
+# 3. Open http://localhost:8090/#key=<key> once.
+#    Key: the SUBS_KEY below if set, otherwise generated on first
+#    start — find it with:  cat subs-data/config/key
+#    (also printed in `docker compose logs` on first start).
 # Note: microphone / tab-audio capture requires HTTPS or localhost.
 
 services:
@@ -17,7 +19,6 @@ services:
       # SUBS_KEY: "change-me"   # optional: pin the access key
       HYMT_THREADS: "3"         # llama.cpp threads for refinement
     volumes:
-      - subs-data:/data
-
-volumes:
-  subs-data:
+      # Host directory with the downloaded models, mounted into the
+      # single container as /data (models/, cache/, config/key).
+      - ./subs-data:/data

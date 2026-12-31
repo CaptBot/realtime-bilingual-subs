@@ -59,20 +59,66 @@ dominated by network round-trip + slice interval.
 
 ## Deploy with Docker (recommended)
 
+One container runs everything: subs-server plus llama-server
+(Hy-MT3-1.8B refinement), built on the official llama.cpp server
+image. Models are **not** in the image or the repo — download the
+model pack (1.43 GB) to your machine first, extract it, and the
+compose file bind-mounts that directory into the container.
+
+**Step 1 — clone and download the models**
+
+Model pack: [realtime-bilingual-subs-models.tar.gz (Google Drive)](https://drive.google.com/file/d/1IQheotKleA-eB82d3TkosYPupt_qKktT/view?usp=drivesdk)
+(SHA-256: `9776170d75733c826a57d2a9f3aef0cbb9cec25e5f1f01a8ff4fb6c950c66052`)
+
 ```bash
 git clone https://github.com/CaptBot/realtime-bilingual-subs
 cd realtime-bilingual-subs
-docker compose up -d --build
-docker compose logs -f
+
+# download the model pack (or use the Drive link above in a browser)
+curl -L -o realtime-bilingual-subs-models.tar.gz \
+  "https://drive.usercontent.google.com/download?id=1IQheotKleA-eB82d3TkosYPupt_qKktT&export=download&confirm=t"
+
+# extract into the project directory -> creates ./subs-data/models/
+tar xzf realtime-bilingual-subs-models.tar.gz
+ls subs-data/models/
+# en-ru-uk.tzf  zh.tzf  ja.tzf  silero_vad.onnx  tinylid.bin  Hy-MT3-1.8B-Q4_K_M.gguf
 ```
 
-One container runs everything: subs-server plus llama-server
-(Hy-MT3-1.8B refinement), built on the official llama.cpp server
-image. First start downloads ~1.5 GB of models into the `subs-data`
-volume and prints a generated access key in the logs (or pin your own
-with `SUBS_KEY` in `docker-compose.yml`). Then open `http://<host>:8090/#key=<key>` once.
-Microphone / tab-audio capture needs HTTPS or localhost — put it behind
-a TLS reverse proxy for remote use.
+**Step 2 — start the container**
+
+`docker-compose.yml` mounts `./subs-data` on your machine to `/data`
+inside the single container (models, Bergamot cache and the access
+key all live there, so they survive container rebuilds):
+
+```bash
+docker compose up -d --build
+docker compose logs -f        # wait until you see "listening on 0.0.0.0:8090"
+curl http://localhost:8090/health
+```
+
+**Step 3 — open the UI: URL and key**
+
+- URL (same machine): `http://localhost:8090/`
+  From another device on your LAN: `http://<machine-ip>:8090/`
+  (microphone / tab-audio capture needs HTTPS or localhost, so remote
+  use needs a TLS reverse proxy in front).
+- Key: if you set `SUBS_KEY` in `docker-compose.yml`, that is the key.
+  Otherwise one is generated on first start — look it up with:
+
+  ```bash
+  cat subs-data/config/key        # on the host, next to docker-compose.yml
+  docker compose logs | grep "Generated access key"   # or from the logs
+  ```
+
+- First visit, put the key in the URL once; the page stores it in
+  localStorage and strips it from the address bar:
+
+  ```
+  http://localhost:8090/#key=<paste-the-key-here>
+  ```
+
+  After that, plain `http://localhost:8090/` works in that browser.
+  API calls use the same key as the `X-Key` header.
 
 ## Deploy without Docker
 
