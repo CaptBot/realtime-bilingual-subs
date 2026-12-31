@@ -29,8 +29,9 @@ subs-server (single Rust binary)
   previous sentence as context — colloquialisms like "Hell yeah" come out
   right instead of literally.
 - CJK punctuation is normalized to full-width (decimals/times preserved).
-- **Input language is auto-detected** (TinyLID, Whisper-tiny encoder):
-  pick only the output language (`zh` / `en` / `ja`). The first ~3 s of
+- **Input language: auto-detect or pinned** — a dropdown chooses
+  auto-detection (TinyLID, Whisper-tiny encoder) or a fixed input
+  language; output is `zh` / `en` / `ja`. In auto mode the first ~3 s of
   audio are buffered, classified among English/Chinese/Japanese, then
   replayed into the matching ASR model so no words are lost. Detection
   locks for the session; restart to switch input language. If input and

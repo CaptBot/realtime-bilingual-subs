@@ -49,13 +49,19 @@
 <body>
 <header>
   <h1>实时双语字幕</h1>
+  <label>输入
+  <select id="src">
+    <option value="auto">自动检测</option>
+    <option value="en">English</option>
+    <option value="zh">中文</option>
+    <option value="ja">日本語</option>
+  </select></label>
   <label>输出
   <select id="tgt">
     <option value="zh">中文</option>
     <option value="en">English</option>
     <option value="ja">日本語</option>
   </select></label>
-  <span class="hint">输入语言自动识别（英/中/日）</span>
   <button id="mic" class="primary">🎙 麦克风开始</button>
   <button id="tab">🖥 标签页音频</button>
   <button id="stop" disabled>停止</button>
@@ -160,6 +166,8 @@ const KEY = localStorage.getItem("subs.key") || "";
 const $ = id => document.getElementById(id);
 // Fill the API docs with this deployment's base URL and the stored key.
 document.querySelectorAll(".basefill").forEach(el => el.textContent = location.origin);
+if (localStorage.getItem("subs.src")) $("src").value = localStorage.getItem("subs.src");
+if (localStorage.getItem("subs.tgt")) $("tgt").value = localStorage.getItem("subs.tgt");
 document.querySelectorAll(".keyfill").forEach(el => el.textContent = KEY || "<YOUR_KEY>");
 const status = t => $("status").textContent = t;
 
@@ -257,7 +265,7 @@ async function sendLoop() {
       handleEvents(out);
       if (recording) {
         const lag = Math.max(0, capturedSec - ackedSec);
-        status(`● 正在听（${startLabel}）${detectedLang ? "· 输入：" + (LANG_NAME[detectedLang] || detectedLang) : "· 识别语言中…"} · 延迟约 ${lag.toFixed(1)}s`);
+        status(`● 正在听（${startLabel}）${detectedLang ? "· 输入：" + (LANG_NAME[detectedLang] || detectedLang) : ($("src").value === "auto" ? "· 识别语言中…" : "· 输入：" + (LANG_NAME[$("src").value] || $("src").value))} · 延迟约 ${lag.toFixed(1)}s`);
       }
     } catch (e) {
       status("发送失败: " + e.message);
@@ -300,7 +308,8 @@ registerProcessor("p", P);`;
 
 async function start(getStream, label) {
   if (recording) return;
-  const tgt = $("tgt").value, src = "auto";
+  const tgt = $("tgt").value, src = $("src").value;
+  localStorage.setItem("subs.src", src); localStorage.setItem("subs.tgt", tgt);
   status("连接服务器…");
   try {
     const s = await api("/api/session", {
@@ -317,7 +326,7 @@ async function start(getStream, label) {
     node.port.onmessage = ev => onChunk(ev.data);
     ctx.createMediaStreamSource(stream).connect(node);
     recording = true;
-    $("mic").disabled = $("tab").disabled = $("tgt").disabled = true;
+    $("mic").disabled = $("tab").disabled = $("src").disabled = $("tgt").disabled = true;
     $("stop").disabled = false;
     status("● 正在听（" + label + "）");
     pollTimer = setInterval(async () => {
@@ -350,7 +359,7 @@ async function stopAll(finish = true) {
     } catch (e) { status("结束失败: " + e.message); }
   }
   session = null;
-  $("mic").disabled = $("tab").disabled = $("tgt").disabled = false;
+  $("mic").disabled = $("tab").disabled = $("src").disabled = $("tgt").disabled = false;
   $("stop").disabled = true;
   $("liveSrc").innerHTML = '<span class="hint">已停止。</span>';
   $("liveMt").textContent = "";
