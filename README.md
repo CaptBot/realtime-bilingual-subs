@@ -1,12 +1,11 @@
-# Realtime Bilingual Subtitles · 实时双语字幕
+# Realtime Bilingual Subtitles
+
+**English** | [简体中文](README.zh-CN.md)
 
 Self-hosted real-time bilingual subtitles: streaming speech recognition +
 instant translation + LLM sentence refinement, all on one small CPU server
 (4 vCPU / 8 GiB is plenty). The browser only captures audio and renders
 subtitles — no model runs client-side.
-
-全服务器方案的实时双语字幕：流式语音识别 + 即时翻译 + 大模型整句精修，
-跑在一台 4 vCPU / 8 GiB 的小服务器上。浏览器只负责采集音频和显示字幕。
 
 ## How it works
 
@@ -67,7 +66,7 @@ Requirements: Linux with systemd user session, Rust toolchain, `curl`,
 bash server/deploy.sh
 ```
 
-`deploy.sh` is idempotent. It downloads the TinyASR models and the
+`deploy.sh` is idempotent. It downloads the TinyASR/TinyLID models and the
 Hy-MT3-1.8B Q4_K_M GGUF, builds `subs-server`, generates an access key
 (`$SUBS_ROOT/config/key`, mode 600), and installs two systemd user units
 (`subs`, `subs-hymt`). Bergamot/Firefox models are fetched on first use
@@ -89,7 +88,9 @@ localStorage and stripped from the URL.
 
 ## API
 
-All `/api/*` endpoints require the `X-Key` header.
+All `/api/*` endpoints require the `X-Key` header. The web UI also has a
+collapsible "API protocol & examples" panel with the full protocol and
+curl / Python examples.
 
 | Endpoint | Description |
 |---|---|
@@ -97,6 +98,7 @@ All `/api/*` endpoints require the `X-Key` header.
 | `POST /api/chunk?session=…` | raw 16 kHz int16 PCM body → `{partial, commits, refined}` |
 | `GET /api/poll?session=…` | fetch pending refinements |
 | `POST /api/finish?session=…` | end session, flush final sentence |
+| `POST /api/translate` | plain-text translation: `{src, tgt, text}` → Bergamot + Hy-MT results with timings |
 | `GET /health` | loaded models + Hy-MT status (no key needed) |
 
 ## Limitations
